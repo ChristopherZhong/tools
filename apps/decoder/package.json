@@ -19,16 +19,16 @@
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
-    "@storybook/addon-docs": "^11.0.2",
-    "@storybook/web-components": "^11.0.2",
-    "@storybook/web-components-vite": "^11.0.2",
+    "@storybook/addon-docs": "^11.0.3",
+    "@storybook/web-components": "^11.0.3",
+    "@storybook/web-components-vite": "^11.0.3",
     "@typescript-eslint/eslint-plugin": "^8.74.0",
     "@typescript-eslint/parser": "^8.74.0",
     "eslint-config-prettier": "^10.1.9",
-    "eslint-plugin-storybook": "11.0.2",
+    "eslint-plugin-storybook": "11.0.3",
     "happy-dom": "^21.0.4",
     "jiti": "^2.7.0",
-    "storybook": "^11.0.2",
+    "storybook": "^11.0.3",
     "vite": "^8.4.1",
     "vitest": "^5.1.2"
   }
