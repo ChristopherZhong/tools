@@ -37,14 +37,14 @@
   "devDependencies": {
     "@lezer/common": "^1.5.7",
     "@playwright/test": "^1.65.2",
-    "@storybook/web-components": "^11.0.2",
-    "@storybook/web-components-vite": "^11.0.2",
+    "@storybook/web-components": "^11.0.3",
+    "@storybook/web-components-vite": "^11.0.3",
     "@testing-library/dom": "^10.4.2",
     "@types/js-yaml": "^4.0.9",
     "@vitest/browser": "^5.1.2",
     "jsdom": "^31.0.1",
     "playwright": "^1.65.2",
-    "storybook": "^11.0.2",
+    "storybook": "^11.0.3",
     "vite": "^8.4.1",
     "vitest": "^5.1.2"
   }
