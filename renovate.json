@@ -3,5 +3,37 @@
   "extends": [
     "config:recommended"
   ],
-  "rangeStrategy": "bump"
+  "packageRules": [
+    {
+      "description": "Dependabot owns npm dependencies/devDependencies/optionalDependencies",
+      "matchManagers": ["npm"],
+      "matchDepTypes": ["dependencies", "devDependencies", "optionalDependencies"],
+      "enabled": false
+    },
+    {
+      "description": "engines/devEngines are manual until package.json standardization settles the layout",
+      "matchManagers": ["npm"],
+      "matchDepTypes": ["engines", "devEngines.runtime", "devEngines.packageManager"],
+      "enabled": false
+    },
+    {
+      "description": "Bot maintains peerDependency floors (major updates disabled by the rule below)",
+      "matchManagers": ["npm"],
+      "matchDepTypes": ["peerDependencies"],
+      "rangeStrategy": "bump"
+    },
+    {
+      "description": "peerDependency major widening is a human decision",
+      "matchManagers": ["npm"],
+      "matchDepTypes": ["peerDependencies"],
+      "matchUpdateTypes": ["major"],
+      "enabled": false
+    },
+    {
+      "description": "Dependabot owns GitHub Actions uses: references; Renovate keeps uses-with inputs",
+      "matchManagers": ["github-actions"],
+      "matchDepTypes": ["action", "workflow"],
+      "enabled": false
+    }
+  ]
 }
