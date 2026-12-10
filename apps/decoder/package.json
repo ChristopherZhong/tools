@@ -24,7 +24,7 @@
     "@storybook/web-components-vite": "^11.0.3",
     "@typescript-eslint/eslint-plugin": "^8.75.0",
     "@typescript-eslint/parser": "^8.75.0",
-    "eslint-config-prettier": "^10.1.9",
+    "eslint-config-prettier": "^10.2.0",
     "eslint-plugin-storybook": "11.0.3",
     "happy-dom": "^21.0.4",
     "jiti": "^2.7.0",
