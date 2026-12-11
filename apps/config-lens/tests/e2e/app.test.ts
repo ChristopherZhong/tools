@@ -19,7 +19,7 @@ test('expanding and collapsing the compare panel', async ({ page }) => {
 });
 
 test('editor visibility', async ({ page }) => {
-  const editor = page.locator('diff-component .cm-merge-a .cm-content');
+  const editor = page.locator('diff-component .cm-editor .cm-content');
   await expect(editor).toBeVisible();
 });
 
@@ -33,7 +33,7 @@ test('persistence', async ({ page }) => {
   const persistedContent = '{"persisted": true}';
   await page.evaluate((content) => localStorage.setItem('config-lens-content-json', content), persistedContent);
   await page.reload();
-  await expect(page.locator('diff-component .cm-merge-a .cm-content')).toContainText('persisted');
+  await expect(page.locator('diff-component .cm-editor .cm-content')).toContainText('persisted');
   await expect.poll(() => page.evaluate(() => localStorage.getItem('config-lens-content-json'))).toBe(persistedContent);
 });
 
@@ -59,7 +59,7 @@ test('editor scrolls when content exceeds screen height', async ({ page }) => {
 
   await page.reload();
 
-  const scroller = page.locator('diff-component .cm-merge-a .cm-scroller');
+  const scroller = page.locator('diff-component .cm-scroller');
   await expect(scroller).toBeVisible();
 
   const metrics = await scroller.evaluate((element) => ({
@@ -85,8 +85,10 @@ test('diff component scrolls when content exceeds screen height', async ({ page 
 
   await page.getByRole('button', { name: 'Expand compare panel' }).click();
 
-  const scroller = page.locator('diff-component .cm-merge-a .cm-scroller');
-  const isScrollable = await scroller.evaluate((element) => {
+  // In compare mode the panes share one scroll container (.cm-mergeView),
+  // as upstream @codemirror/merge intends.
+  const mergeView = page.locator('diff-component .cm-mergeView');
+  const isScrollable = await mergeView.evaluate((element) => {
     const scrollElement = element as HTMLElement;
     return scrollElement.scrollHeight > scrollElement.clientHeight;
   });
@@ -94,7 +96,101 @@ test('diff component scrolls when content exceeds screen height', async ({ page 
   expect(isScrollable).toBe(true);
 });
 
-test('diff component scroll is synchronized between side A and side B', async ({ page }) => {
+test('diff component panes scroll together in compare view', async ({ page }) => {
+  const largeJson = JSON.stringify(
+    Array.from({ length: 100 }, (_, i) => ({ id: i, name: `Item ${i}` })),
+    null,
+    2
+  );
+
+  await page.evaluate((json) => {
+    localStorage.setItem('config-lens-content-json', json);
+    localStorage.setItem('config-lens-modified-json', json);
+  }, largeJson);
+
+  await page.reload();
+
+  await page.getByRole('button', { name: 'Expand compare panel' }).click();
+
+  const mergeView = page.locator('diff-component .cm-mergeView');
+  await expect(mergeView).toBeVisible();
+
+  // Wheel over the Modified (right) pane must scroll the shared container,
+  // moving both panes together.
+  const box = await mergeView.boundingBox();
+  expect(box).not.toBeNull();
+  await page.mouse.move(box!.x + box!.width * 0.75, box!.y + box!.height / 2);
+  await page.mouse.wheel(0, 400);
+
+  await expect.poll(() => mergeView.evaluate((element) => (element as HTMLElement).scrollTop)).toBeGreaterThan(100);
+
+  const firstVisibleLines = await page.evaluate(() => {
+    const app = document.querySelector('config-lens-app');
+    const diff = app?.shadowRoot?.querySelector('diff-component');
+    const shadow = diff?.shadowRoot;
+    const firstLineOf = (selector: string) => {
+      const pane = shadow?.querySelector(selector);
+      const gutters = [...(pane?.querySelectorAll('.cm-lineNumbers .cm-gutterElement') ?? [])]
+        .map((element) => Number(element.textContent?.trim()))
+        .filter((value) => Number.isFinite(value) && value > 0 && value <= 10000);
+      return gutters[0];
+    };
+    return { a: firstLineOf('.cm-merge-a'), b: firstLineOf('.cm-merge-b') };
+  });
+
+  expect(firstVisibleLines.a).toBeGreaterThan(1);
+  expect(firstVisibleLines.b).toBe(firstVisibleLines.a);
+});
+
+test('large document scrolls past line 100 without snapping back', async ({ page }) => {
+  // ~2500 lines: regression test for rubber-band scrolling that stopped
+  // around line 100 on large documents.
+  const largeJson = JSON.stringify(
+    Array.from({ length: 500 }, (_, i) => ({ id: i, name: `Item ${i}`, val: i * 3 })),
+    null,
+    2
+  );
+
+  await page.evaluate((json) => {
+    localStorage.setItem('config-lens-content-json', json);
+    localStorage.setItem('config-lens-modified-json', json);
+  }, largeJson);
+
+  await page.reload();
+
+  const scroller = page.locator('diff-component .cm-scroller');
+  await expect(scroller).toBeVisible();
+
+  const box = await scroller.boundingBox();
+  expect(box).not.toBeNull();
+  await page.mouse.move(box!.x + box!.width / 2, box!.y + box!.height / 2);
+
+  for (let i = 0; i < 12; i++) {
+    await page.mouse.wheel(0, 300);
+    await page.waitForTimeout(60);
+  }
+
+  await expect
+    .poll(() => scroller.evaluate((element) => (element as HTMLElement).scrollTop))
+    .toBeGreaterThan(3000);
+
+  // Let any momentum/rubber-band correction play out: the position must stick.
+  await page.waitForTimeout(600);
+  const settledTop = await scroller.evaluate((element) => (element as HTMLElement).scrollTop);
+  expect(settledTop).toBeGreaterThan(3000);
+
+  const firstVisibleLine = await page.evaluate(() => {
+    const app = document.querySelector('config-lens-app');
+    const diff = app?.shadowRoot?.querySelector('diff-component');
+    const gutters = [...(diff?.shadowRoot?.querySelectorAll('.cm-lineNumbers .cm-gutterElement') ?? [])]
+      .map((element) => Number(element.textContent?.trim()))
+      .filter((value) => Number.isFinite(value) && value > 0 && value <= 10000);
+    return gutters[0];
+  });
+  expect(firstVisibleLine).toBeGreaterThan(100);
+});
+
+test('editor shows a persistent scrollbar for large content', async ({ page }) => {
   const largeJson = JSON.stringify(
     Array.from({ length: 100 }, (_, i) => ({ id: i, name: `Item ${i}` })),
     null,
@@ -107,26 +203,28 @@ test('diff component scroll is synchronized between side A and side B', async ({
 
   await page.reload();
 
-  await page.getByRole('button', { name: 'Expand compare panel' }).click();
+  const scroller = page.locator('diff-component .cm-scroller');
+  await expect(scroller).toBeVisible();
 
-  const scrollerA = page.locator('diff-component .cm-merge-a .cm-scroller');
-  const scrollerB = page.locator('diff-component .cm-merge-b .cm-scroller');
-  await scrollerA.evaluate((element) => {
-    const scroller = element as HTMLElement;
-    scroller.scrollTop = 300;
-    scroller.dispatchEvent(new Event('scroll'));
+  // A classic (non-overlay) scrollbar is styled to always be present: it
+  // reserves layout space instead of fading out over the content, so its
+  // thumb stays visible and grabbable. (Synthetic thumb drags are not
+  // reliable under headless Chromium's overlay scrollbars, so this asserts
+  // the styling/reserved-space properties that make the thumb persistent
+  // and draggable in a real browser.)
+  const metrics = await scroller.evaluate((element) => {
+    const scrollElement = element as HTMLElement;
+    return {
+      clientWidth: scrollElement.clientWidth,
+      offsetWidth: scrollElement.offsetWidth,
+      scrollHeight: scrollElement.scrollHeight,
+      clientHeight: scrollElement.clientHeight,
+      scrollbarWidth: getComputedStyle(scrollElement, '::-webkit-scrollbar').width
+    };
   });
-
-  await expect.poll(() => scrollerB.evaluate((element) => (element as HTMLElement).scrollTop)).toBeCloseTo(300, -1);
-  await page.waitForTimeout(60);
-
-  await scrollerB.evaluate((element) => {
-    const scroller = element as HTMLElement;
-    scroller.scrollTop = 150;
-    scroller.dispatchEvent(new Event('scroll'));
-  });
-
-  await expect.poll(() => scrollerA.evaluate((element) => (element as HTMLElement).scrollTop)).toBeCloseTo(150, -1);
+  expect(metrics.scrollHeight).toBeGreaterThan(metrics.clientHeight);
+  expect(metrics.clientWidth).toBeLessThan(metrics.offsetWidth);
+  expect(metrics.scrollbarWidth).toBe('12px');
 });
 
 test('theme toggle', async ({ page }) => {
@@ -158,7 +256,7 @@ test('theme toggle', async ({ page }) => {
 });
 
 test('editing text in left view of compare window updates state and persists', async ({ page }) => {
-  const originalEditor = page.locator('diff-component .cm-merge-a .cm-content');
+  const originalEditor = page.locator('diff-component .cm-editor .cm-content');
 
   const editedText = '{"inserted": "left-side-test"}';
   await originalEditor.fill(editedText);

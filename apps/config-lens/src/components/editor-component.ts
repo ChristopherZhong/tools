@@ -62,6 +62,32 @@ export class EditorComponent extends LitElement {
       min-width: 0 !important;
       overflow: auto !important;
       overscroll-behavior: contain;
+      /* Persistent scrollbar (see diff-component): styled webkit scrollbars
+         stay classic/non-overlay instead of fading out. */
+      scrollbar-width: thin;
+      scrollbar-color: rgba(130, 130, 130, 0.7) transparent;
+      scrollbar-color: color-mix(in srgb, var(--text-muted, #888) 70%, transparent) transparent;
+      scrollbar-gutter: stable;
+    }
+    .cm-scroller::-webkit-scrollbar {
+      width: 12px;
+      height: 12px;
+    }
+    .cm-scroller::-webkit-scrollbar-track {
+      background: transparent;
+    }
+    .cm-scroller::-webkit-scrollbar-thumb {
+      background-color: rgba(130, 130, 130, 0.55);
+      background-color: color-mix(in srgb, var(--text-muted, #888) 55%, transparent);
+      border: 3px solid transparent;
+      background-clip: padding-box;
+      border-radius: 8px;
+    }
+    .cm-scroller::-webkit-scrollbar-thumb:hover {
+      background-color: rgba(130, 130, 130, 0.85);
+      background-color: color-mix(in srgb, var(--text-muted, #888) 85%, transparent);
+      border: 3px solid transparent;
+      background-clip: padding-box;
     }
   `;
 

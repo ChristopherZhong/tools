@@ -8,7 +8,7 @@ This project provides a modern, fast, static web-based linter, schema validator,
 
 - [x] **Real-Time Linting**: In-editor syntax validation for JSON and YAML.
 - [x] **Schema Validation**: Dynamic JSON Schema fetching and AJV validation via `$schema`.
-- [x] **Comparison Tool**: Side-by-side diff with synchronized scrolling and diff highlighting.
+- [x] **Comparison Tool**: Side-by-side diff with shared scrolling and diff highlighting.
 - [x] **Auto-Formatting**: One-click beautification for JSON and YAML documents.
 - [x] **Persistence**: LocalStorage support for content, selected language mode, and theme.
 - [x] **Modern UI & Theming**: Segmented 3-state theme control (System Default, Light, Dark).
