@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { describe, it, expect, beforeEach } from 'vitest';
 import { DiffComponent } from './diff-component';
 
 describe('DiffComponent', () => {
@@ -54,7 +54,12 @@ describe('DiffComponent', () => {
     expect(toggled).toBe(true);
   });
 
-  it('configures aria-label attributes on Original and Modified editors', () => {
+  it('configures aria-label attributes on Original and Modified editors', async () => {
+    // The Modified editor only exists while the compare panel is expanded;
+    // collapsed mode renders a single editor for the original document.
+    element.compareExpanded = true;
+    await element.updateComplete;
+
     const shadow = element.shadowRoot;
     const originalEditor = shadow?.querySelector('[aria-label="Original document content"]');
     const modifiedEditor = shadow?.querySelector('[aria-label="Modified document content"]');
@@ -77,33 +82,41 @@ describe('DiffComponent', () => {
     expect(element.compareExpanded).toBe(false);
   });
 
-  it('cancels the pending resize event when disconnected', async () => {
-    vi.useFakeTimers();
-    const dispatchEvent = vi.spyOn(window, 'dispatchEvent');
+  it('renders a single editor when collapsed and a merge view when expanded', async () => {
+    const shadow = element.shadowRoot;
 
-    try {
-      element.compareExpanded = true;
-      await element.updateComplete;
-      element.remove();
+    // Collapsed: one standalone editor, no merge view (and no hidden pane).
+    expect(shadow?.querySelectorAll('.cm-editor').length).toBe(1);
+    expect(shadow?.querySelector('.cm-mergeView')).toBeNull();
 
-      await vi.advanceTimersByTimeAsync(320);
+    element.compareExpanded = true;
+    await element.updateComplete;
 
-      expect(dispatchEvent).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'resize' }));
-    } finally {
-      dispatchEvent.mockRestore();
-      vi.useRealTimers();
-    }
+    // Expanded: side-by-side merge view with a single shared scroller.
+    expect(shadow?.querySelector('.cm-mergeView')).not.toBeNull();
+    expect(shadow?.querySelector('.cm-merge-a')).not.toBeNull();
+    expect(shadow?.querySelector('.cm-merge-b')).not.toBeNull();
+
+    element.compareExpanded = false;
+    await element.updateComplete;
+
+    expect(shadow?.querySelectorAll('.cm-editor').length).toBe(1);
+    expect(shadow?.querySelector('.cm-mergeView')).toBeNull();
   });
 
-  it('scopes diff highlight CSS selectors so diff colors/highlights are transparent when compareExpanded is false', async () => {
+  it('styles scrollbars to stay visible and scopes diff highlight CSS to compare mode', async () => {
     element.compareExpanded = false;
     await element.updateComplete;
 
     const cssText = DiffComponent.styles.cssText;
 
+    // Diff colors only apply inside the merge view, which only exists expanded.
     expect(cssText).toContain(':host([compareexpanded]) .cm-merge-a .cm-changedLine');
-    expect(cssText).toContain(':host(:not([compareexpanded])) .cm-changedLine');
-    expect(cssText).toContain('background-color: transparent !important;');
+    // Persistent (non-overlay) scrollbars for large documents.
+    expect(cssText).toContain('::-webkit-scrollbar-thumb');
+    expect(cssText).toContain('scrollbar-gutter: stable');
+    // The merge view is the single shared scroll container in compare mode.
+    expect(cssText).toContain('.cm-mergeView');
   });
 
   it('renders placeholder elements when original or modified content is empty', async () => {

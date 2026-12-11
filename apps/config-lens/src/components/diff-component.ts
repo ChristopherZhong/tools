@@ -5,13 +5,19 @@ import { placeholder } from '@codemirror/view';
 import { json } from '@codemirror/lang-json';
 import { foldAll, unfoldAll } from '@codemirror/language';
 import { yaml } from '@codemirror/lang-yaml';
-import { Extension } from '@codemirror/state';
+import { EditorSelection, EditorState, Extension } from '@codemirror/state';
 import { oneDark } from '@codemirror/theme-one-dark';
 import { MergeView } from '@codemirror/merge';
 import { linter, lintGutter } from '@codemirror/lint';
 import { validateContent } from '../utils/validation';
 import { propertyAnnotationsPlugin, annotationTheme } from '../utils/annotations';
 import { schemaHoverExtension } from '../utils/schema-hover';
+
+interface CapturedViewState {
+  anchor: number;
+  head: number;
+  hasFocus: boolean;
+}
 
 @customElement('diff-component')
 export class DiffComponent extends LitElement {
@@ -23,19 +29,19 @@ export class DiffComponent extends LitElement {
   @query('#diff-container') container!: HTMLElement;
 
   private mergeView?: MergeView;
-  private cleanupScrollSync?: () => void;
-  private resizeTimeout?: ReturnType<typeof setTimeout>;
+  private editorView?: EditorView;
+  private rebuildGeneration = 0;
+  // Last known scroll position of the active scroll container, updated on
+  // scroll events. Rebuilds cannot read it back from the DOM: flipping
+  // `compareExpanded` reflects to a host attribute synchronously, which
+  // restyles the old view (losing its height constraint) and collapses its
+  // scrollTop to 0 before `updated()` runs.
+  private lastScrollTop = 0;
+  private detachScrollTrack?: () => void;
 
   disconnectedCallback() {
     super.disconnectedCallback();
-    if (this.resizeTimeout) {
-      clearTimeout(this.resizeTimeout);
-      this.resizeTimeout = undefined;
-    }
-    if (this.cleanupScrollSync) {
-      this.cleanupScrollSync();
-      this.cleanupScrollSync = undefined;
-    }
+    this.destroyViews();
   }
 
   static styles = css`
@@ -63,40 +69,20 @@ export class DiffComponent extends LitElement {
       overflow: hidden;
       box-sizing: border-box;
     }
-    .cm-mergeView {
-        height: 100% !important;
-        width: 100% !important;
-        display: flex;
-        flex-direction: column;
-        flex: 1 1 0%;
-        min-height: 0;
-        min-width: 0;
-        max-width: 100%;
-        box-sizing: border-box;
-    }
-    .cm-mergeViewEditors {
-        display: flex;
-        flex-direction: row;
-        flex: 1 1 0%;
-        height: 100% !important;
-        width: 100% !important;
-        overflow: hidden;
-        min-height: 0;
-        min-width: 0;
-        max-width: 100%;
-        box-sizing: border-box;
-    }
-    .cm-mergeViewEditor {
-        height: 100% !important;
-        flex: 1 1 0%;
-        display: flex;
-        flex-direction: column;
-        min-width: 0;
-        min-height: 0;
-        max-width: 100%;
-        box-sizing: border-box;
-    }
-    .cm-mergeViewEditor .cm-editor {
+
+    /*
+     * Scroll architecture:
+     * - Collapsed: a single EditorView owns the scroll box (.cm-scroller).
+     * - Expanded: a MergeView owns the scroll box (.cm-mergeView), as upstream
+     *   @codemirror/merge intends: both panes share one vertical scroll
+     *   position and CodeMirror inserts alignment spacers into the panes.
+     *   The inner .cm-scroller elements must therefore keep CodeMirror's
+     *   height:auto/overflow:visible merge styling — forcing each pane to
+     *   scroll independently (and syncing scrollTop between panes, one of
+     *   them hidden) makes large documents jump/rubber-band and breaks
+     *   spacer alignment.
+     */
+    :host(:not([compareexpanded])) .cm-editor {
         height: 100% !important;
         width: 100% !important;
         display: flex !important;
@@ -104,6 +90,52 @@ export class DiffComponent extends LitElement {
         flex: 1 1 0% !important;
         min-width: 0 !important;
         min-height: 0 !important;
+    }
+    :host(:not([compareexpanded])) .cm-scroller {
+        flex: 1 1 0% !important;
+        min-height: 0 !important;
+        min-width: 0 !important;
+        overflow: auto !important;
+        overscroll-behavior: contain;
+    }
+    .cm-mergeView {
+        height: 100%;
+        width: 100%;
+        overflow: auto;
+        overscroll-behavior: contain;
+        /* Block (not flex): the editors wrapper must size to the tallest
+           pane so this element becomes scrollable. A column-flex parent
+           would shrink the wrapper to the viewport height. */
+        display: block;
+        min-width: 0;
+        max-width: 100%;
+        box-sizing: border-box;
+    }
+    .cm-mergeViewEditors {
+        display: flex;
+        flex-direction: row;
+        align-items: stretch;
+        /* Grow with the tallest pane; .cm-mergeView is the scroll container. */
+        height: auto;
+        min-height: 100%;
+        width: 100%;
+        min-width: 0;
+        box-sizing: border-box;
+    }
+    .cm-mergeViewEditor {
+        height: auto;
+        flex: 1 1 0%;
+        display: flex;
+        flex-direction: column;
+        min-width: 0;
+        min-height: 0;
+        box-sizing: border-box;
+    }
+    .cm-mergeViewEditor .cm-editor {
+        width: 100%;
+        display: flex;
+        flex-direction: column;
+        height: auto;
     }
     /* Ensure gutters and other elements don't break layout */
     .cm-mergeViewSpacer {
@@ -115,18 +147,48 @@ export class DiffComponent extends LitElement {
         display: flex;
         flex-direction: row;
     }
-    .cm-scroller {
-        flex: 1 1 0% !important;
-        min-height: 0 !important;
-        min-width: 0 !important;
-        overflow: auto !important;
-        overscroll-behavior: contain;
-    }
     .cm-line {
         white-space: pre-wrap !important;
     }
 
-    /* Diff highlights (only active when compare panel is expanded) */
+    /*
+     * Persistent scrollbars: styled ::-webkit-scrollbar rules keep Blink/WebKit
+     * scrollbars classic (non-overlay) so the thumb stays visible and draggable
+     * instead of fading out; scrollbar-color/width cover Firefox.
+     */
+    :host(:not([compareexpanded])) .cm-scroller,
+    .cm-mergeView {
+        scrollbar-width: thin;
+        scrollbar-color: rgba(130, 130, 130, 0.7) transparent;
+        scrollbar-color: color-mix(in srgb, var(--text-muted, #888) 70%, transparent) transparent;
+        scrollbar-gutter: stable;
+    }
+    :host(:not([compareexpanded])) .cm-scroller::-webkit-scrollbar,
+    .cm-mergeView::-webkit-scrollbar {
+        width: 12px;
+        height: 12px;
+    }
+    :host(:not([compareexpanded])) .cm-scroller::-webkit-scrollbar-track,
+    .cm-mergeView::-webkit-scrollbar-track {
+        background: transparent;
+    }
+    :host(:not([compareexpanded])) .cm-scroller::-webkit-scrollbar-thumb,
+    .cm-mergeView::-webkit-scrollbar-thumb {
+        background-color: rgba(130, 130, 130, 0.55);
+        background-color: color-mix(in srgb, var(--text-muted, #888) 55%, transparent);
+        border: 3px solid transparent;
+        background-clip: padding-box;
+        border-radius: 8px;
+    }
+    :host(:not([compareexpanded])) .cm-scroller::-webkit-scrollbar-thumb:hover,
+    .cm-mergeView::-webkit-scrollbar-thumb:hover {
+        background-color: rgba(130, 130, 130, 0.85);
+        background-color: color-mix(in srgb, var(--text-muted, #888) 85%, transparent);
+        border: 3px solid transparent;
+        background-clip: padding-box;
+    }
+
+    /* Diff highlights (only rendered in compare mode) */
     :host([compareexpanded]) .cm-merge-a .cm-changedLine,
     :host([compareexpanded]) .cm-deletedChunk {
         background-color: rgba(239, 68, 68, 0.15) !important;
@@ -155,31 +217,7 @@ export class DiffComponent extends LitElement {
         display: block;
     }
 
-    /* Completely hide any CodeMirror default diff line/text highlight background/decorations when compare panel is collapsed */
-    :host(:not([compareexpanded])) .cm-changedLine,
-    :host(:not([compareexpanded])) .cm-deletedChunk,
-    :host(:not([compareexpanded])) .cm-inlineChangedLine,
-    :host(:not([compareexpanded])) .cm-changedText,
-    :host(:not([compareexpanded])) .cm-deletedText,
-    :host(:not([compareexpanded])) .cm-deletedLine,
-    :host(:not([compareexpanded])) .cm-insertedLine {
-        background-color: transparent !important;
-        background: transparent !important;
-        text-decoration: none !important;
-    }
-
     /* Pane headers */
-    .diff-headers {
-      display: flex;
-      background: var(--bg-sidebar, #1e1e1e);
-      border-bottom: 1px solid var(--border, #333);
-      font-size: 11px;
-      font-weight: 600;
-      text-transform: uppercase;
-      letter-spacing: 0.05em;
-      color: var(--text-muted, #888);
-      flex-shrink: 0;
-    }
     .diff-headers {
       display: flex;
       background: var(--bg-sidebar, #1e1e1e);
@@ -206,6 +244,29 @@ export class DiffComponent extends LitElement {
 
     .diff-pane-title:first-child {
       border-right: 1px solid var(--border, #333);
+    }
+
+    .diff-pane-title.modified-title {
+      transition: max-width 0.3s ease, flex 0.3s ease, opacity 0.3s ease, padding 0.3s ease;
+      overflow: hidden;
+      white-space: nowrap;
+      justify-content: flex-start;
+    }
+
+    :host(:not([compareexpanded])) .diff-pane-title.modified-title {
+      max-width: 0 !important;
+      flex: 0 0 0% !important;
+      opacity: 0 !important;
+      padding: 0 !important;
+      pointer-events: none !important;
+      border: none !important;
+    }
+
+    :host([compareexpanded]) .diff-pane-title.modified-title {
+      max-width: 50% !important;
+      flex: 1 1 0% !important;
+      opacity: 1 !important;
+      padding: 6px 16px !important;
     }
 
     .toggle-compare-btn {
@@ -248,63 +309,6 @@ export class DiffComponent extends LitElement {
       outline-offset: 1px;
     }
 
-    /* Transition animation for side-by-side compare panel */
-    .cm-mergeViewSpacer,
-    .cm-mergeViewEditor:nth-child(2) {
-      transition: max-width 0.3s ease, flex 0.3s ease, opacity 0.3s ease;
-    }
-
-    :host(:not([compareexpanded])) .cm-mergeViewSpacer,
-    :host(:not([compareexpanded])) .cm-mergeViewEditor:nth-child(2) {
-      max-width: 0 !important;
-      flex: 0 0 0% !important;
-      opacity: 0 !important;
-      pointer-events: none !important;
-      overflow: hidden !important;
-      border: none !important;
-      display: none !important;
-    }
-
-    /* Hide diff height spacers and diff markers when panel is collapsed */
-    :host(:not([compareexpanded])) .cm-spacer {
-      display: none !important;
-      height: 0 !important;
-    }
-
-    :host([compareexpanded]) .cm-mergeViewSpacer {
-      width: 2px !important;
-    }
-
-    :host([compareexpanded]) .cm-mergeViewEditor:nth-child(2) {
-      max-width: 50% !important;
-      flex: 1 1 0% !important;
-      opacity: 1 !important;
-      pointer-events: auto !important;
-    }
-
-    .diff-pane-title.modified-title {
-      transition: max-width 0.3s ease, flex 0.3s ease, opacity 0.3s ease, padding 0.3s ease;
-      overflow: hidden;
-      white-space: nowrap;
-      justify-content: flex-start;
-    }
-
-    :host(:not([compareexpanded])) .diff-pane-title.modified-title {
-      max-width: 0 !important;
-      flex: 0 0 0% !important;
-      opacity: 0 !important;
-      padding: 0 !important;
-      pointer-events: none !important;
-      border: none !important;
-    }
-
-    :host([compareexpanded]) .diff-pane-title.modified-title {
-      max-width: 50% !important;
-      flex: 1 1 0% !important;
-      opacity: 1 !important;
-      padding: 6px 16px !important;
-    }
-
     /* Dark theme adjustments */
     :host([compareexpanded][theme="dark"]) .cm-merge-a .cm-changedLine,
     :host([compareexpanded][theme="dark"]) .cm-deletedChunk {
@@ -323,58 +327,46 @@ export class DiffComponent extends LitElement {
     }
   `;
 
-  updated(changedProperties: Map<string, any>) {
-    if (changedProperties.has('compareExpanded')) {
-      if (this.mergeView) {
-        this.mergeView.reconfigure({
-          highlightChanges: this.compareExpanded,
-          gutter: this.compareExpanded
-        });
-      }
-      if (this.resizeTimeout) clearTimeout(this.resizeTimeout);
-      this.resizeTimeout = setTimeout(() => {
-        this.resizeTimeout = undefined;
-        window.dispatchEvent(new Event('resize'));
-      }, 320);
-    }
+  private get primaryView(): EditorView | undefined {
+    return this.mergeView?.a ?? this.editorView;
+  }
 
-    if ((changedProperties.has('mode') || changedProperties.has('theme')) && this.mergeView) {
-      this.initDiff();
+  updated(changedProperties: Map<string, unknown>) {
+    if (
+      changedProperties.has('mode') ||
+      changedProperties.has('theme') ||
+      changedProperties.has('compareExpanded')
+    ) {
+      this.rebuildView();
       return;
     }
 
-    if (changedProperties.has('original') && this.mergeView) {
-        // Optimization: Fast O(1) length check skips doc.toString() rope allocations when content lengths differ,
-        // and reuses doc.length directly when replacing view document content.
-        const docALength = this.mergeView.a.state.doc.length;
-        if (this.original.length !== docALength || this.original !== this.mergeView.a.state.doc.toString()) {
-            this.mergeView.a.dispatch({
-                changes: { from: 0, to: docALength, insert: this.original }
-            });
-        }
+    if (changedProperties.has('original')) {
+      const view = this.primaryView;
+      if (view) this.syncViewDoc(view, this.original);
     }
 
     if (changedProperties.has('modified') && this.mergeView) {
-        // Optimization: Fast O(1) length check skips doc.toString() rope allocations when content lengths differ,
-        // and reuses doc.length directly when replacing view document content.
-        const docBLength = this.mergeView.b.state.doc.length;
-        if (this.modified.length !== docBLength || this.modified !== this.mergeView.b.state.doc.toString()) {
-            this.mergeView.b.dispatch({
-                changes: { from: 0, to: docBLength, insert: this.modified }
-            });
-        }
+      this.syncViewDoc(this.mergeView.b, this.modified);
     }
   }
 
   firstUpdated() {
-    this.initDiff();
+    this.rebuildView();
   }
 
-  private initDiff() {
-    if (this.container.firstChild) {
-        this.container.removeChild(this.container.firstChild);
+  private syncViewDoc(view: EditorView, text: string) {
+    // Optimization: Fast O(1) length check skips doc.toString() rope allocations when content lengths differ,
+    // and reuses doc.length directly when replacing view document content.
+    const docLength = view.state.doc.length;
+    if (text.length !== docLength || text !== view.state.doc.toString()) {
+      view.dispatch({
+        changes: { from: 0, to: docLength, insert: text }
+      });
     }
+  }
 
+  private createExtensions(): Extension[] {
     const extensions: Extension[] = [
       basicSetup,
       EditorView.lineWrapping,
@@ -390,111 +382,174 @@ export class DiffComponent extends LitElement {
       extensions.push(oneDark);
     }
 
-    this.mergeView = new MergeView({
-      a: {
-        doc: this.original,
-        extensions: [
+    return extensions;
+  }
+
+  private captureViewState(view?: EditorView): CapturedViewState | null {
+    if (!view) return null;
+    const selection = view.state.selection.main;
+    return { anchor: selection.anchor, head: selection.head, hasFocus: view.hasFocus };
+  }
+
+  private restoreViewState(view: EditorView, captured: CapturedViewState | null) {
+    if (!captured) return;
+    const docLength = view.state.doc.length;
+    const anchor = Math.min(Math.max(captured.anchor, 0), docLength);
+    const head = Math.min(Math.max(captured.head, 0), docLength);
+    view.dispatch({
+      selection: EditorSelection.range(anchor, head)
+    });
+    if (captured.hasFocus) {
+      view.focus();
+    }
+  }
+
+  // Setting scrollTop synchronously on a just-created view is unreliable:
+  // the scrollable overflow (and CodeMirror's first viewport measure) may
+  // not exist yet, so the browser clamps it to 0 or CodeMirror overrides
+  // it. Restore on the next frame, after layout/measurement has settled.
+  private restoreScrollTop(getElement: () => HTMLElement | null, scrollTop: number) {
+    const generation = ++this.rebuildGeneration;
+    const attempt = (tries: number) => {
+      if (generation !== this.rebuildGeneration) return;
+      const element = getElement();
+      if (!element) return;
+      // The scrollable overflow may not exist until CodeMirror's first
+      // measure/layout pass; assigning earlier would clamp to 0. Retry
+      // until the target offset is reachable (bounded to ~1s of frames).
+      const maxScrollTop = element.scrollHeight - element.clientHeight;
+      if (maxScrollTop >= scrollTop || tries >= 60) {
+        element.scrollTop = scrollTop;
+      } else {
+        requestAnimationFrame(() => attempt(tries + 1));
+      }
+    };
+    requestAnimationFrame(() => attempt(0));
+  }
+
+  private trackScrollTop(element: HTMLElement) {
+    this.detachScrollTrack?.();
+    const onScroll = () => {
+      this.lastScrollTop = element.scrollTop;
+    };
+    element.addEventListener('scroll', onScroll, { passive: true });
+    this.detachScrollTrack = () => element.removeEventListener('scroll', onScroll);
+  }
+
+  private destroyViews() {
+    this.rebuildGeneration++;
+    this.detachScrollTrack?.();
+    this.detachScrollTrack = undefined;
+    this.mergeView?.destroy();
+    this.mergeView = undefined;
+    this.editorView?.destroy();
+    this.editorView = undefined;
+    if (this.container) {
+      this.container.replaceChildren();
+    }
+  }
+
+  private rebuildView() {
+    if (!this.container) return;
+
+    const scrollTop = this.lastScrollTop;
+    const originalState = this.captureViewState(this.primaryView);
+    const modifiedState = this.captureViewState(this.mergeView?.b);
+
+    this.destroyViews();
+    const extensions = this.createExtensions();
+
+    if (this.compareExpanded) {
+      this.mergeView = new MergeView({
+        a: {
+          doc: this.original,
+          extensions: [
+              ...extensions,
+              placeholder(`Type or paste original ${this.mode.toUpperCase()} content here...`),
+              EditorView.editorAttributes.of({ 'aria-label': 'Original document content' }),
+              EditorView.updateListener.of((update) => {
+                  if (update.docChanged) {
+                      const newContent = update.state.doc.toString();
+                      if (newContent !== this.original) {
+                          this.original = newContent;
+                          this.dispatchEvent(new CustomEvent('original-changed', {
+                              detail: { content: this.original }
+                          }));
+                      }
+                  }
+              })
+          ]
+        },
+        b: {
+          doc: this.modified,
+          extensions: [
+              ...extensions,
+              placeholder(`Type or paste modified ${this.mode.toUpperCase()} content here...`),
+              EditorView.editorAttributes.of({ 'aria-label': 'Modified document content' }),
+              EditorView.updateListener.of((update) => {
+                  if (update.docChanged) {
+                      const newContent = update.state.doc.toString();
+                      if (newContent !== this.modified) {
+                          this.modified = newContent;
+                          this.dispatchEvent(new CustomEvent('modified-changed', {
+                              detail: { content: this.modified }
+                          }));
+                      }
+                  }
+              })
+          ]
+        },
+        highlightChanges: true,
+        gutter: true,
+        parent: this.container,
+        root: this.renderRoot as ShadowRoot
+      });
+      this.restoreViewState(this.mergeView.a, originalState);
+      this.restoreViewState(this.mergeView.b, modifiedState);
+      const mergeView = this.mergeView;
+      this.trackScrollTop(mergeView.dom);
+      this.restoreScrollTop(() => (this.mergeView === mergeView ? mergeView.dom : null), scrollTop);
+    } else {
+      this.editorView = new EditorView({
+        state: EditorState.create({
+          doc: this.original,
+          extensions: [
             ...extensions,
             placeholder(`Type or paste original ${this.mode.toUpperCase()} content here...`),
             EditorView.editorAttributes.of({ 'aria-label': 'Original document content' }),
             EditorView.updateListener.of((update) => {
-                if (update.docChanged) {
-                    const newContent = update.state.doc.toString();
-                    if (newContent !== this.original) {
-                        this.original = newContent;
-                        this.dispatchEvent(new CustomEvent('original-changed', {
-                            detail: { content: this.original }
-                        }));
-                    }
+              if (update.docChanged) {
+                const newContent = update.state.doc.toString();
+                if (newContent !== this.original) {
+                  this.original = newContent;
+                  this.dispatchEvent(new CustomEvent('original-changed', {
+                    detail: { content: this.original }
+                  }));
                 }
+              }
             })
-        ]
-      },
-      b: {
-        doc: this.modified,
-        extensions: [
-            ...extensions,
-            placeholder(`Type or paste modified ${this.mode.toUpperCase()} content here...`),
-            EditorView.editorAttributes.of({ 'aria-label': 'Modified document content' }),
-            EditorView.updateListener.of((update) => {
-                if (update.docChanged) {
-                    const newContent = update.state.doc.toString();
-                    if (newContent !== this.modified) {
-                        this.modified = newContent;
-                        this.dispatchEvent(new CustomEvent('modified-changed', {
-                            detail: { content: this.modified }
-                        }));
-                    }
-                }
-            })
-        ]
-      },
-      highlightChanges: this.compareExpanded,
-      gutter: this.compareExpanded,
-      parent: this.container,
-      root: this.renderRoot as ShadowRoot
-    });
-
-    this.setupScrollSync();
+          ]
+        }),
+        parent: this.container,
+        root: this.renderRoot as ShadowRoot
+      });
+      this.restoreViewState(this.editorView, originalState);
+      const editorView = this.editorView;
+      this.trackScrollTop(editorView.scrollDOM);
+      this.restoreScrollTop(() => (this.editorView === editorView ? editorView.scrollDOM : null), scrollTop);
+    }
   }
 
   foldAll() {
-    if (this.mergeView) {
-      foldAll(this.mergeView.a);
-      foldAll(this.mergeView.b);
-    }
+    const view = this.primaryView;
+    if (view) foldAll(view);
+    if (this.mergeView) foldAll(this.mergeView.b);
   }
 
   unfoldAll() {
-    if (this.mergeView) {
-      unfoldAll(this.mergeView.a);
-      unfoldAll(this.mergeView.b);
-    }
-  }
-
-  private setupScrollSync() {
-    if (this.cleanupScrollSync) {
-      this.cleanupScrollSync();
-      this.cleanupScrollSync = undefined;
-    }
-
-    if (!this.mergeView) return;
-
-    const scrollerA = this.mergeView.a.scrollDOM;
-    const scrollerB = this.mergeView.b.scrollDOM;
-
-    if (!scrollerA || !scrollerB) return;
-
-    let activeSource: 'A' | 'B' | null = null;
-    let syncTimeout: ReturnType<typeof setTimeout> | null = null;
-
-    const syncScroll = (source: 'A' | 'B') => {
-      if (activeSource && activeSource !== source) return;
-      activeSource = source;
-
-      const from = source === 'A' ? scrollerA : scrollerB;
-      const to = source === 'A' ? scrollerB : scrollerA;
-
-      to.scrollTop = from.scrollTop;
-      to.scrollLeft = from.scrollLeft;
-
-      if (syncTimeout) clearTimeout(syncTimeout);
-      syncTimeout = setTimeout(() => {
-        activeSource = null;
-      }, 50);
-    };
-
-    const onScrollA = () => syncScroll('A');
-    const onScrollB = () => syncScroll('B');
-
-    scrollerA.addEventListener('scroll', onScrollA, { passive: true });
-    scrollerB.addEventListener('scroll', onScrollB, { passive: true });
-
-    this.cleanupScrollSync = () => {
-      scrollerA.removeEventListener('scroll', onScrollA);
-      scrollerB.removeEventListener('scroll', onScrollB);
-      if (syncTimeout) clearTimeout(syncTimeout);
-    };
+    const view = this.primaryView;
+    if (view) unfoldAll(view);
+    if (this.mergeView) unfoldAll(this.mergeView.b);
   }
 
   private handleToggleCompare() {
