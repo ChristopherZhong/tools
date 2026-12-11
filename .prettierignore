@@ -1,0 +1,6 @@
+# Generated files and lockfiles should not be reformatted
+package-lock.json
+dist/
+coverage/
+playwright-report/
+test-results/
