@@ -2,23 +2,29 @@ name: Deploy to GitHub Pages
 
 on:
   push:
-    branches: ["main"]
+    branches: ['main']
   workflow_dispatch:
 
 permissions:
   contents: read
 
-concurrency:
-  group: "pages"
-  cancel-in-progress: true
-
 jobs:
   test-and-build:
     uses: ./.github/workflows/ci.yml
+    concurrency:
+      group: 'pages-test-${{ github.ref }}'
+      cancel-in-progress: true
 
   deploy:
     name: Deploy
     needs: test-and-build
+    # Serialize deploys instead of cancelling them: cancelling after
+    # semantic-release has created a tag but before Pages is updated
+    # would leave that release undeployed. Queueing (with only the
+    # newest pending run kept) avoids ever killing a deploy mid-flight.
+    concurrency:
+      group: 'pages'
+      cancel-in-progress: false
     environment: github-pages
     runs-on: ubuntu-latest
     permissions:
@@ -60,7 +66,34 @@ jobs:
         with:
           path: './dist'
 
+      # actions/deploy-pages can fail intermittently with
+      # "Fetching artifact metadata failed ... Found 0 artifact(s)" when
+      # it looks up the just-uploaded artifact before the Actions API
+      # makes it visible (actions/deploy-pages#451). The artifact itself
+      # is fine, so retry only the deploy step (not the upload, which
+      # would create a duplicate artifact) after a short backoff.
+      # Remove these retries once upstream fixes the lookup race.
       - name: Deploy to GitHub Pages
         if: steps.semantic.outputs.should_deploy == 'true' || github.event_name == 'workflow_dispatch'
         id: deployment
+        continue-on-error: true
+        uses: actions/deploy-pages@v5
+
+      - name: Wait for artifact visibility (retry 1)
+        if: steps.deployment.outcome == 'failure'
+        run: sleep 20
+
+      - name: Retry deploy to GitHub Pages (1)
+        if: steps.deployment.outcome == 'failure'
+        id: deployment_retry_1
+        continue-on-error: true
+        uses: actions/deploy-pages@v5
+
+      - name: Wait for artifact visibility (retry 2)
+        if: steps.deployment_retry_1.outcome == 'failure'
+        run: sleep 40
+
+      - name: Retry deploy to GitHub Pages (2)
+        if: steps.deployment_retry_1.outcome == 'failure'
+        id: deployment_retry_2
         uses: actions/deploy-pages@v5
