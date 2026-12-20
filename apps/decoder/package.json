@@ -20,7 +20,7 @@
   "devDependencies": {
     "@eslint/js": "^10.0.1",
     "@storybook/addon-docs": "^11.0.5",
-    "@storybook/web-components": "^11.0.5",
+    "@storybook/web-components": "^11.0.7",
     "@storybook/web-components-vite": "^11.0.3",
     "@typescript-eslint/eslint-plugin": "^8.75.0",
     "@typescript-eslint/parser": "^8.76.0",
