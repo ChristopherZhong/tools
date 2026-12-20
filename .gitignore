@@ -43,3 +43,6 @@ final_compare.png
 **/playwright-report/
 **/blob-report/
 **/playwright/.cache/
+
+# Agent session notes
+.agents/sessions/
