@@ -43,7 +43,7 @@
     "@types/js-yaml": "^4.0.9",
     "@vitest/browser": "^5.1.2",
     "jsdom": "^31.3.0",
-    "playwright": "^1.65.2",
+    "playwright": "^1.66.1",
     "storybook": "^11.0.3",
     "vite": "^8.4.4",
     "vitest": "^5.1.2"
