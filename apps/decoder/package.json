@@ -23,7 +23,7 @@
     "@storybook/web-components": "^11.0.7",
     "@storybook/web-components-vite": "^11.0.7",
     "@typescript-eslint/eslint-plugin": "^8.76.0",
-    "@typescript-eslint/parser": "^8.76.0",
+    "@typescript-eslint/parser": "^8.77.0",
     "eslint-config-prettier": "^10.2.0",
     "eslint-plugin-storybook": "11.0.7",
     "happy-dom": "^21.0.4",
